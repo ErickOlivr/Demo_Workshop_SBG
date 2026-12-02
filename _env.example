@@ -1,0 +1,7 @@
+# Copie para .env e preencha com os dados do seu RDS
+DB_HOST=meu-demo.xxxxxxxx.us-east-1.rds.amazonaws.com
+DB_PORT=5432
+DB_NAME=demo
+DB_USER=postgres
+DB_PASSWORD=troque-esta-senha
+DB_SSLMODE=require
