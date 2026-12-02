@@ -18,6 +18,7 @@ import secrets
 import time
 from collections import deque
 from datetime import datetime
+from decimal import Decimal, InvalidOperation
 
 import psycopg2
 import psycopg2.extras
@@ -46,7 +47,9 @@ DB_CONFIG = {
 # Em produção use 0: o detalhe fica só no log do servidor.
 DEMO_MODE = os.environ.get("DEMO_MODE", "1") == "1"
 
-NAME_MAX, DESC_MAX, QTY_MAX = 80, 200, 100_000
+NAME_MAX, ORIGIN_MAX, STOCK_MAX = 80, 80, 100_000
+PRICE_MAX = Decimal("9999.99")
+ROASTS = ("clara", "media", "escura")
 SEARCH_MAX = 80
 CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")  # inclui NUL (Postgres rejeita)
 
@@ -102,25 +105,39 @@ def security_headers(resp):
 def validate_item(form):
     """Retorna (dados, erros). Nunca confia no que veio do navegador."""
     name = (form.get("name") or "").strip()
-    desc = (form.get("description") or "").strip()
-    qty_raw = (form.get("quantity") or "").strip()
+    origin = (form.get("origin") or "").strip()
+    roast = (form.get("roast") or "").strip()
+    price_raw = (form.get("price") or "").strip().replace(",", ".")
+    stock_raw = (form.get("stock") or "").strip()
     errors = []
 
     if not 1 <= len(name) <= NAME_MAX:
         errors.append(f"Nome é obrigatório (até {NAME_MAX} caracteres).")
-    if len(desc) > DESC_MAX:
-        errors.append(f"Descrição aceita até {DESC_MAX} caracteres.")
-    if CONTROL_CHARS.search(name) or CONTROL_CHARS.search(desc):
+    if len(origin) > ORIGIN_MAX:
+        errors.append(f"Origem aceita até {ORIGIN_MAX} caracteres.")
+    if CONTROL_CHARS.search(name) or CONTROL_CHARS.search(origin):
         errors.append("Texto contém caracteres de controle inválidos.")
+    if roast not in ROASTS:
+        errors.append("Torra deve ser clara, média ou escura.")
 
-    qty = None
+    price = None
     try:
-        qty = int(qty_raw)
-        if not 0 <= qty <= QTY_MAX:
+        price = Decimal(price_raw)
+        if not price.is_finite() or not 0 <= price <= PRICE_MAX:
+            raise InvalidOperation
+        price = price.quantize(Decimal("0.01"))
+    except (InvalidOperation, ValueError):
+        price = None
+        errors.append(f"Preço deve ser um número entre 0 e {PRICE_MAX}.")
+
+    stock = None
+    try:
+        stock = int(stock_raw)
+        if not 0 <= stock <= STOCK_MAX:
             raise ValueError
     except ValueError:
-        errors.append(f"Quantidade deve ser um inteiro entre 0 e {QTY_MAX}.")
-    return (name, desc, qty), errors
+        errors.append(f"Estoque deve ser um inteiro entre 0 e {STOCK_MAX}.")
+    return (name, origin, roast, price, stock), errors
 
 
 def like_escape(text):
@@ -197,8 +214,8 @@ def index():
     if q and not CONTROL_CHARS.search(q):
         items, error = run(
             "READ",
-            "SELECT id, name, description, quantity, created_at FROM items "
-            "WHERE name ILIKE %s OR description ILIKE %s ORDER BY id",
+            "SELECT id, name, origin, roast, price, stock, created_at FROM coffees "
+            "WHERE name ILIKE %s OR origin ILIKE %s ORDER BY id",
             (f"%{like_escape(q)}%", f"%{like_escape(q)}%"),
             fetch="all",
         )
@@ -206,7 +223,7 @@ def index():
         q = ""
         items, error = run(
             "READ",
-            "SELECT id, name, description, quantity, created_at FROM items ORDER BY id",
+            "SELECT id, name, origin, roast, price, stock, created_at FROM coffees ORDER BY id",
             fetch="all",
         )
 
@@ -214,7 +231,7 @@ def index():
     edit_id = request.args.get("edit", type=int)  # não numérico -> None
     if edit_id:
         edit_item, _ = run(
-            "READ", "SELECT * FROM items WHERE id = %s", (edit_id,), fetch="one"
+            "READ", "SELECT * FROM coffees WHERE id = %s", (edit_id,), fetch="one"
         )
     return render_template(
         "index.html",
@@ -237,12 +254,13 @@ def create():
         return redirect(url_for("index"))
     row, error = run(
         "CREATE",
-        "INSERT INTO items (name, description, quantity) VALUES (%s, %s, %s) RETURNING id",
+        "INSERT INTO coffees (name, origin, roast, price, stock) "
+        "VALUES (%s, %s, %s, %s, %s) RETURNING id",
         data,
         fetch="one",
     )
     if not error and row:
-        flash(f"Item #{row['id']} criado.", "ok")
+        flash(f"Café #{row['id']} adicionado ao cardápio.", "ok")
     return redirect(url_for("index"))
 
 
@@ -255,13 +273,13 @@ def update(item_id):
         return redirect(url_for("index", edit=item_id))
     row, error = run(
         "UPDATE",
-        "UPDATE items SET name = %s, description = %s, quantity = %s "
+        "UPDATE coffees SET name = %s, origin = %s, roast = %s, price = %s, stock = %s "
         "WHERE id = %s RETURNING id",
         (*data, item_id),
         fetch="one",
     )
     if not error:
-        flash(f"Item #{item_id} atualizado." if row else f"Item #{item_id} não existe.",
+        flash(f"Café #{item_id} atualizado." if row else f"Café #{item_id} não existe.",
               "ok" if row else "error")
     return redirect(url_for("index"))
 
@@ -269,10 +287,10 @@ def update(item_id):
 @app.post("/delete/<int:item_id>")
 def delete(item_id):
     row, error = run(
-        "DELETE", "DELETE FROM items WHERE id = %s RETURNING id", (item_id,), fetch="one"
+        "DELETE", "DELETE FROM coffees WHERE id = %s RETURNING id", (item_id,), fetch="one"
     )
     if not error:
-        flash(f"Item #{item_id} removido." if row else f"Item #{item_id} não existe.",
+        flash(f"Café #{item_id} removido." if row else f"Café #{item_id} não existe.",
               "ok" if row else "error")
     return redirect(url_for("index"))
 
